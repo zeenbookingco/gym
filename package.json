@@ -1,0 +1,22 @@
+{
+  "name": "zeen-gym",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "author": "Zeen Booking Co Inc",
+  "description": "Gym check-in and membership system: QR/barcode kiosk check-in with photo greeting, member sign-up with health and emergency info and waiver, Stripe card and bank-debit memberships, class booking with waitlists, staff scheduling, reports, and an installable member app.",
+  "type": "commonjs",
+  "engines": { "node": "24.x" },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test",
+    "create-owner": "node scripts/create-owner.js",
+    "demo": "node scripts/demo-seed.js",
+    "icons": "node scripts/make-icons.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "stripe": "^17.7.0"
+  }
+}
