@@ -5,8 +5,9 @@ const { one, all, run, tx } = require('../lib/db');
 const G = require('../lib/gyms');
 const C = require('../lib/classes');
 const P = require('../lib/payments');
+const K = require('../lib/courts');
 const { qrSvg, code128Svg } = require('../lib/codes');
-const { render, esc, money, avatar, backWith, richText, icon, ICONS } = require('../lib/views');
+const { render, esc, money, avatar, backWith, richText, icon, ICONS, jsonForScript } = require('../lib/views');
 const { today, nowLocal, addDays, addMinutes, prettyTime, prettyWhen, prettyDate, prettyStamp } = require('../lib/time');
 
 const router = express.Router();
@@ -58,9 +59,98 @@ router.get('/', (req, res) => {
     <div class="card"><span class="muted small">This month</span><b>${monthVisits}</b><span class="small">${total} all time</span></div>
     <div class="card"><span class="muted small">Week streak</span><b>${streak}</b><span class="small">${streak ? '🔥 keep it going' : 'Come in this week!'}</span></div>
   </div>
-  <section class="card"><div class="row spread"><h2>Your classes</h2><a href="/me/classes" class="small">Book a class ›</a></div>
+  ${ms?.access === 'court' ? '' : `<section class="card"><div class="row spread"><h2>Your classes</h2><a href="/me/classes" class="small">Book a class ›</a></div>
     ${next.length ? `<ul class="list">${next.map(s => `<li><span class="dot" style="background:${esc(s.color)}"></span><span class="grow"><b>${esc(s.name)}</b><div class="small muted">${esc(prettyWhen(s.starts_at))}</div></span>${s.status === 'waitlist' ? `<span class="tag warn">Waitlist #${C.waitlistPosition(s.id, m.id)}</span>` : '<span class="tag ok">Booked</span>'}</li>`).join('')}</ul>` : '<p class="muted">Nothing booked. <a href="/me/classes">See what’s on</a>.</p>'}
-  </section>`, { scripts: ['me.js'] });
+  </section>`}
+  ${G.hasCourts(ms) ? (() => { const cb = K.upcomingFor(g, m.id, 3); return `<section class="card"><div class="row spread"><h2>Your courts</h2><a href="/me/courts" class="small">Book a court ›</a></div>
+    ${cb.length ? `<ul class="list">${cb.map(b => `<li><span class="dot ${b.sport}"></span><span class="grow"><b>${esc(K.SPORTS[b.sport])} · ${esc(b.spot)}</b><div class="small muted">${esc(prettyWhen(b.starts_at))}</div></span></li>`).join('')}</ul>` : '<p class="muted">No courts booked.</p>'}</section>`; })() : ''}`, { scripts: ['me.js'] });
+});
+
+// ---------- courts ----------
+// Step 1: pick day, sport, length, then a time and court. Step 2: name the players.
+router.get('/courts', (req, res) => {
+  const g = req.gym, m = req.member;
+  const a = K.allowance(g, m);
+  const mine = K.upcomingFor(g, m.id, 20);
+  const upcoming = mine.length ? `<section class="card"><h2>Booked</h2><ul class="list">${mine.map(b => `<li><span class="dot ${b.sport}"></span><span class="grow"><b>${esc(K.SPORTS[b.sport])} · ${esc(b.spot)}</b>
+    <div class="small muted">${esc(prettyWhen(b.starts_at))}–${esc(prettyTime(b.ends_at))}</div><div class="small">${esc(b.players.map(p => p.name.split(' ')[0]).join(', '))}</div></span>
+    ${b.member_id === m.id ? `<form method="post" action="/me/courts/${b.id}/cancel" data-confirm="Cancel this court booking?${addMinutes(b.starts_at, -60 * g.court_cancel_hours) < nowLocal(g.timezone) ? ` It’s within ${g.court_cancel_hours} hours, so it still counts as one of your bookings this week.` : ''}"><button class="btn ghost small">Cancel</button></form>` : '<span class="tag">Invited</span>'}</li>`).join('')}</ul></section>` : '';
+  if (!K.hasCourts(g)) return render(req, res, 'Courts', `<h1>Courts</h1><p class="muted">Court booking isn’t open yet.</p>`);
+  if (!a.ok) return render(req, res, 'Courts', `<h1>Courts</h1><div class="flash err">${esc(a.reason)}</div>${upcoming}`);
+
+  const t = today(g.timezone);
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(req.query.day || '') && req.query.day >= t && req.query.day <= a.lastDay ? req.query.day : t;
+  const sport = a.sports.includes(req.query.sport) ? req.query.sport : a.sports[0];
+  const durations = K.DURATIONS.filter(d => d <= a.maxMinutes);
+  const duration = durations.includes(Number(req.query.len)) ? Number(req.query.len) : durations[0];
+  const days = []; for (let d = t; d <= a.lastDay; d = addDays(d, 1)) days.push(d);
+  const q = (o) => `?${new URLSearchParams({ day, sport, len: duration, ...o })}`;
+  let times = a.left === 0 ? [] : K.openTimes(g, day, sport, duration);
+  // Late in the evening, open on tomorrow rather than an empty today.
+  if (!req.query.day && !times.length && a.left !== 0 && addDays(t, 1) <= a.lastDay && K.mins(nowLocal(g.timezone).slice(11)) + duration > K.mins(g.court_close)) return res.redirect(`/me/courts${q({ day: addDays(t, 1) })}`);
+  render(req, res, 'Courts', `
+  <h1>Book a court</h1>
+  <p class="muted small">${esc(a.ms.plan_name)}: ${a.limit === null ? 'unlimited bookings' : `<b>${a.left} of ${a.limit}</b> booking${a.limit === 1 ? '' : 's'} left this week`} · up to ${a.ms.court_advance_days} day${a.ms.court_advance_days === 1 ? '' : 's'} ahead</p>
+  ${a.left === 0 ? '<div class="flash err">You’ve used this week’s court bookings. Ask the front desk about a bigger court membership.</div>' : ''}
+  <div class="day-strip">${days.map(d => `<a href="${q({ day: d })}" class="${d === day ? 'on' : ''}"><span>${esc(prettyDate(d, { weekday: 'short' }))}</span><b>${d.slice(8)}</b></a>`).join('')}</div>
+  ${a.sports.length > 1 ? `<div class="seg">${a.sports.map(sp => `<a href="${q({ sport: sp })}" class="${sp === sport ? 'on' : ''}">${K.SPORTS[sp]}</a>`).join('')}</div>` : ''}
+  <div class="seg">${durations.map(d => `<a href="${q({ len: d })}" class="${d === duration ? 'on' : ''}">${d / 60} hr${d === 60 ? '' : 's'}</a>`).join('')}</div>
+  ${times.length ? `<ul class="slots">${times.map(x => `<li><b>${esc(prettyTime(x.time))}</b><div class="spots">${x.spots.map(sp =>
+    `<a class="btn ghost small" href="/me/courts/new?${new URLSearchParams({ start: x.time, court: sp.court, half: sp.half, sport, len: duration })}">${esc(sp.label)}</a>`).join('')}</div></li>`).join('')}</ul>`
+    : a.left === 0 ? '' : `<p class="muted card">No ${esc(K.SPORTS[sport].toLowerCase())} courts free for ${duration / 60} hour${duration === 60 ? '' : 's'} on this day. Try a shorter time or another day.</p>`}
+  ${upcoming}`);
+});
+
+router.get('/courts/new', (req, res) => {
+  const g = req.gym, m = req.member, q = req.query;
+  const court = one('SELECT * FROM courts WHERE id=? AND gym_id=? AND active=1', Number(q.court), g.id);
+  if (!court || !K.SPORTS[q.sport]) return res.redirect('/me/courts');
+  const len = Number(q.len) || 60;
+  const pickle = q.sport === 'pickleball';
+  render(req, res, 'Book a court', `<p><a href="/me/courts?${new URLSearchParams({ day: String(q.start).slice(0, 10), sport: q.sport, len })}">‹ Pick another time</a></p>
+  <section class="card"><h1>${esc(K.SPORTS[q.sport])} · ${esc(K.spotName(court, Number(q.half) || 0))}</h1>
+    <p class="when">${esc(prettyWhen(q.start))} – ${esc(prettyTime(addMinutes(q.start, len)))}</p>
+    ${pickle && court.kind === 'both' ? '<p class="small muted">Half of a tennis court, so another group can play pickleball beside you.</p>' : ''}
+  <form method="post" action="/me/courts" class="stack court-form">
+    ${['start', 'court', 'half', 'sport', 'len'].map(k => `<input type="hidden" name="${k}" value="${esc(q[k] ?? '')}">`).join('')}
+    <div class="seg-radio"><label><input type="radio" name="format" value="singles"> Singles (2 players)</label><label><input type="radio" name="format" value="doubles" checked> Doubles (4 players)</label></div>
+    <div class="players" data-players data-self="1" data-search="${g.court_directory ? '/me/courts/people' : ''}"></div>
+    <p class="hint">Everyone playing has to be named. ${g.court_directory ? 'Start typing to find another member' : 'Type each player’s name, or their member code'}${g.court_guests ? '; anyone who isn’t a member is added as a guest.' : '. All players must be members.'}</p>
+    <button class="btn big">Book it</button>
+  </form></section>
+  <script>window.COURT_PREFILL=${jsonForScript([{ memberId: m.id, name: `${m.first_name} ${m.last_name}`, fixed: true }])}</script>`, { scripts: ['courts.js'] });
+});
+
+router.post('/courts', (req, res) => {
+  const b = req.body, m = req.member;
+  const format = b.format === 'singles' ? 'singles' : 'doubles';
+  const players = [{ memberId: m.id }];
+  for (let i = 1; i < K.playersFor(format); i++) {
+    const id = Number(b[`p${i}_id`]); const name = String(b[`p${i}_name`] || '').trim();
+    const byCode = !id && name && one('SELECT id FROM members WHERE gym_id=? AND code=? AND active=1', req.gym.id, name.toUpperCase().replace(/\s/g, ''));
+    players.push(id ? { memberId: id } : byCode ? { memberId: byCode.id } : { guest: name });
+  }
+  try {
+    const bk = K.book(req.gym, { courtId: b.court, half: b.half, sport: b.sport, start: b.start, duration: b.len, format, bookerId: m.id, players, source: 'app', userId: req.user.id });
+    res.redirect(backWith('/me/courts', 'ok', `Booked! ${bk.spot}, ${prettyWhen(bk.starts_at)}`));
+  } catch (e) { res.redirect(backWith(`/me/courts/new?${new URLSearchParams({ start: b.start || '', court: b.court || '', half: b.half || '', sport: b.sport || '', len: b.len || '' })}`, 'err', e.message)); }
+});
+
+// Finding other players by name: only members whose membership includes courts, first name + last initial.
+router.get('/courts/people', (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!req.gym.court_directory || q.length < 2) return res.json([]);
+  const like = `${q.replace(/[%_]/g, '')}%`;
+  res.json(all(`SELECT id, first_name, last_name FROM members WHERE gym_id=? AND active=1 AND id<>? AND (first_name LIKE ? OR last_name LIKE ? OR first_name || ' ' || last_name LIKE ?) ORDER BY first_name LIMIT 12`,
+    req.gym.id, req.member.id, like, like, like).filter(x => G.hasCourts(G.currentMembership(x.id))).slice(0, 6)
+    .map(x => ({ id: x.id, name: `${x.first_name} ${(x.last_name || '').slice(0, 1)}${x.last_name ? '.' : ''}` })));
+});
+
+router.post('/courts/:id/cancel', (req, res) => {
+  const b = K.bookingRow(req.gym, Number(req.params.id));
+  if (!b || b.member_id !== req.member.id) return res.redirect('/me/courts');
+  const r = K.cancel(req.gym, b.id);
+  res.redirect(backWith('/me/courts', 'ok', r.late ? 'Cancelled. It was a late cancel, so it still counts this week.' : 'Cancelled. The other players have been emailed.'));
 });
 
 // ---------- classes ----------

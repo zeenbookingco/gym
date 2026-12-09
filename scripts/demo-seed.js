@@ -19,6 +19,7 @@ const d0 = today(TZ);
 let seed = 7;
 const rand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
 const pick = (a) => a[Math.floor(rand() * a.length)];
+const later = []; // court bookings run their own transaction, so they go after the main one
 
 tx(() => {
   const gymId = run(`INSERT INTO gyms (name, email, phone, address, timezone, color, capacity, waiver_text) VALUES (?,?,?,?,?,?,?,?)`,
@@ -39,7 +40,20 @@ tx(() => {
   const eight = plan('8 classes', 5499, 'month', 8, { desc: 'Gym floor + 8 classes a month', sort: 3 });
   const annual = plan('Annual unlimited', 69900, 'year', null, { desc: 'Two months free', sort: 4 });
   plan('Day pass', 1800, 'once', null, { days: 1, sort: 5 });
-  const plans = { [unlimited]: 6999, [floor]: 4499, [eight]: 5499, [annual]: 69900 };
+  // Court tiers
+  const courtPlan = (name, cents, access, perWeek, ahead, max, sports, desc, sort) => {
+    const id = plan(name, cents, 'month', access === 'court' ? 0 : null, { desc, sort });
+    run('UPDATE plans SET access=?, court_bookings_per_week=?, court_advance_days=?, court_max_minutes=?, court_sports=? WHERE id=?', access, perWeek, ahead, max, sports, id);
+    return id;
+  };
+  const pickle = courtPlan('Pickleball', 3999, 'court', 2, 3, 90, 'pickleball', '2 pickleball bookings a week, 3 days ahead', 6);
+  const courtBasic = courtPlan('Court Basic', 4999, 'court', 2, 3, 90, 'both', 'Tennis or pickleball, 2 bookings a week', 7);
+  const courtPlus = courtPlan('Court Plus', 7999, 'court', 5, 7, 120, 'both', '5 bookings a week, book a week ahead', 8);
+  const allIn = courtPlan('Gym + courts', 9999, 'both', null, 7, 120, 'both', 'Everything: gym, classes and unlimited court bookings', 9);
+  const plans = { [unlimited]: 6999, [floor]: 4499, [eight]: 5499, [annual]: 69900, [pickle]: 3999, [courtBasic]: 4999, [courtPlus]: 7999, [allIn]: 9999 };
+  ['Court 1', 'Court 2'].forEach((n, i) => run('INSERT INTO courts (gym_id, name, kind, sort) VALUES (?,?,?,?)', gymId, n, 'both', i + 1));
+  run('INSERT INTO courts (gym_id, name, kind, sort) VALUES (?,?,?,?)', gymId, 'Court 3', 'tennis', 3);
+  run('INSERT INTO courts (gym_id, name, kind, sort) VALUES (?,?,?,?)', gymId, 'Pickle 4', 'pickleball', 4);
 
   const type = (name, color, min, cap, desc) => run('INSERT INTO class_types (gym_id, name, color, duration_min, capacity, description) VALUES (?,?,?,?,?,?)', gymId, name, color, min, cap, desc).lastInsertRowid;
   const spin = type('Spin', '#e11d48', 45, 16, 'Rhythm ride on the bikes. Bring water.');
@@ -81,7 +95,7 @@ tx(() => {
       run('UPDATE members SET user_id=? WHERE id=?', uid, mid);
     }
     if (i === FIRST.length - 1) return; // one person with no membership yet
-    const planId = i === 0 ? unlimited : pick([unlimited, unlimited, floor, eight, eight, annual]);
+    const planId = i === 0 ? allIn : i % 5 === 1 ? pick([pickle, courtBasic, courtPlus, allIn]) : pick([unlimited, unlimited, floor, eight, eight, annual]);
     const p = one('SELECT * FROM plans WHERE id=?', planId);
     const status = i === 3 ? 'past_due' : i === 5 ? 'frozen' : i === 7 ? 'canceled' : 'active';
     const method = i % 6 === 2 ? 'cash' : 'sim';
@@ -128,6 +142,17 @@ tx(() => {
     if (i % 2 === 1 || i === 5) run('INSERT INTO shifts (gym_id, user_id, date, start_hm, end_hm, label) VALUES (?,?,?,?,?,?)', gymId, coachB, day, '15:00', '20:00', 'Personal training');
   }
   run('INSERT INTO announcements (gym_id, body, created_by) VALUES (?,?,?)', gymId, 'New: Saturday 10:30 HIIT with Dev. Book in the app!', owner);
+  // A few court bookings tomorrow.
+  const K = require('../lib/courts');
+  const g2 = one('SELECT * FROM gyms WHERE id=?', gymId);
+  const cs = K.courtsOf(g2);
+  const t1 = addDays(d0, 1);
+  const tryBook = (o) => later.push(() => { try { K.book(g2, { staff: true, override: true, source: 'desk', ...o }); } catch (e) { console.log('demo booking skipped:', e.message); } });
+  tryBook({ courtId: cs[0].id, half: 1, sport: 'pickleball', start: `${t1}T09:00`, duration: 90, bookerId: memberIds[0], players: [{ memberId: memberIds[0] }, { memberId: memberIds[1] }, { guest: 'Pat Guest' }, { memberId: memberIds[6] }] });
+  tryBook({ courtId: cs[0].id, half: 2, sport: 'pickleball', start: `${t1}T09:00`, duration: 60, bookerId: memberIds[11], players: [{ memberId: memberIds[11] }, { memberId: memberIds[16] }, { guest: 'Lee Park' }, { guest: 'Jo Park' }], source: 'phone' });
+  tryBook({ courtId: cs[1].id, half: 0, sport: 'tennis', start: `${t1}T18:00`, duration: 60, format: 'singles', bookerId: memberIds[21], players: [{ memberId: memberIds[21] }, { memberId: memberIds[26] }] });
+  tryBook({ courtId: cs[2].id, half: 0, sport: 'tennis', start: `${t1}T07:00`, duration: 120, bookerId: memberIds[0], players: [{ memberId: memberIds[0] }, { guest: 'Chris Lee' }, { guest: 'Dana Fox' }, { guest: 'Robin Ash' }] });
   void staff;
 });
+later.forEach(f => f());
 console.log('Demo Fitness is ready. Logins are at the top of scripts/demo-seed.js (password demo1234).');

@@ -6,11 +6,12 @@ const { stripe, baseUrl, stripeMode } = require('../lib/stripe');
 const { inviteStaff, resetLink, PALETTE } = require('../lib/accounts');
 const { saveDataUrl, removeFile } = require('../lib/uploads');
 const mailer = require('../lib/mailer');
+const G = require('../lib/gyms');
 const { render, esc, money, toCents, backWith, safeColor, checked } = require('../lib/views');
 
 const router = express.Router();
 
-const sub = (path) => `<nav class="subnav">${[['/desk/settings', 'Gym'], ['/desk/settings/plans', 'Membership plans'], ['/desk/settings/staff', 'Staff'], ['/desk/settings/payments', 'Payments'], ['/kiosk', 'Kiosks']]
+const sub = (path) => `<nav class="subnav">${[['/desk/settings', 'Gym'], ['/desk/settings/plans', 'Membership plans'], ['/desk/courts/setup', 'Courts'], ['/desk/settings/staff', 'Staff'], ['/desk/settings/payments', 'Payments'], ['/kiosk', 'Kiosks']]
   .map(([h, l]) => `<a href="${h}"${h === path ? ' class="on"' : ''}>${l}</a>`).join('')}</nav>`;
 
 const ZONES = ['America/Vancouver', 'America/Edmonton', 'America/Regina', 'America/Winnipeg', 'America/Toronto', 'America/Halifax', 'America/St_Johns',
@@ -81,14 +82,21 @@ router.get('/plans', (req, res) => {
     <label>Price <input name="price" inputmode="decimal" value="${p.price_cents !== undefined ? (p.price_cents / 100).toFixed(2) : ''}" placeholder="59.99" required></label>
     <label>Billed <select name="interval">${[['month', 'Every month'], ['year', 'Every year'], ['once', 'Once (a pass)']].map(([v, l]) => `<option value="${v}"${(p.interval || 'month') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
     <label>Pass length (days) <input type="number" name="pass_days" min="1" value="${p.pass_days || ''}" placeholder="Passes only"></label>
-    <label>Classes a month <input type="number" name="classes_per_month" min="0" value="${p.classes_per_month ?? ''}" placeholder="Blank = unlimited"></label>
+    <label>Membership type <select name="access" data-access>${[['gym', 'Gym only'], ['court', 'Courts only'], ['both', 'Gym and courts']].map(([v, l]) => `<option value="${v}"${(p.access || 'gym') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label data-gym-only>Classes a month <input type="number" name="classes_per_month" min="0" value="${p.classes_per_month ?? ''}" placeholder="Blank = unlimited"></label>
+    <fieldset class="mini court-tier wide" data-court-only><legend>Court tier</legend><div class="plan-form">
+      <label>Sports <select name="court_sports">${[['both', 'Tennis and pickleball'], ['tennis', 'Tennis only'], ['pickleball', 'Pickleball only']].map(([v, l]) => `<option value="${v}"${(p.court_sports || 'both') === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Court bookings a week <input type="number" name="court_bookings_per_week" min="0" value="${p.court_bookings_per_week ?? ''}" placeholder="Blank = unlimited"></label>
+      <label>Book how many days ahead <input type="number" name="court_advance_days" min="0" max="60" value="${p.court_advance_days ?? 3}"></label>
+      <label>Longest booking <select name="court_max_minutes">${[60, 90, 120, 180].map(m => `<option value="${m}"${(p.court_max_minutes || 90) === m ? ' selected' : ''}>${m / 60} hour${m === 60 ? '' : 's'}</option>`).join('')}</select></label>
+    </div></fieldset>
     <label>Sign-up fee <input name="signup_fee" inputmode="decimal" value="${p.signup_fee_cents ? (p.signup_fee_cents / 100).toFixed(2) : ''}" placeholder="0.00"></label>
     <label class="wide">Description <input name="description" value="${esc(p.description || '')}" placeholder="What’s included"></label>
     ${p.id ? `<label class="check"><input type="checkbox" name="active" value="1"${checked(p.active)}> For sale</label>` : ''}
     <button class="btn">${p.id ? 'Save' : 'Add plan'}</button></form>`;
   render(req, res, 'Membership plans', `<h1>Settings</h1>${sub('/desk/settings/plans')}
-    <section class="card"><h2>Add a plan</h2>${form()}<p class="hint">Changing a price only affects new memberships; current members keep what they signed up for.</p></section>
-    ${plans.map(p => `<section class="card ${p.active ? '' : 'faded'}"><div class="row spread"><h3>${esc(p.name)} <span class="muted small">${money(p.price_cents, g.currency)}${p.interval === 'once' ? '' : `/${p.interval}`}</span></h3><span class="tag">${p.members} member${p.members === 1 ? '' : 's'}</span></div>${form(p)}</section>`).join('')}`);
+    <section class="card"><h2>Add a plan</h2>${form()}<p class="hint">Changing a price only affects new memberships; current members keep what they signed up for. Court tiers (bookings a week, how far ahead) apply to everyone on the plan straight away.</p></section>
+    ${plans.map(p => `<section class="card ${p.active ? '' : 'faded'}"><div class="row spread"><h3>${esc(p.name)} <span class="tag">${esc(G.ACCESS_LABEL[p.access] || 'Gym')}</span> <span class="muted small">${money(p.price_cents, g.currency)}${p.interval === 'once' ? '' : `/${p.interval}`}</span></h3><span class="tag">${p.members} member${p.members === 1 ? '' : 's'}</span></div>${form(p)}</section>`).join('')}`);
 });
 
 function readPlan(b) {
@@ -98,15 +106,20 @@ function readPlan(b) {
   if (!name || !(price >= 0) || !(fee >= 0)) throw new Error('Enter a name and a price.');
   const cpm = String(b.classes_per_month ?? '').trim() === '' ? null : Math.max(0, Math.round(Number(b.classes_per_month)) || 0);
   const days = interval === 'once' ? Math.max(1, Math.round(Number(b.pass_days)) || 1) : null;
-  return [name, price, interval, days, cpm, fee, String(b.description || '').trim().slice(0, 300) || null];
+  const access = ['gym', 'court', 'both'].includes(b.access) ? b.access : 'gym';
+  const perWeek = String(b.court_bookings_per_week ?? '').trim() === '' ? null : Math.max(0, Math.round(Number(b.court_bookings_per_week)) || 0);
+  return [name, price, interval, days, access === 'court' ? 0 : cpm, fee, String(b.description || '').trim().slice(0, 300) || null,
+    access, ['both', 'tennis', 'pickleball'].includes(b.court_sports) ? b.court_sports : 'both', perWeek,
+    Math.max(0, Math.min(60, Math.round(Number(b.court_advance_days)) || 0)), [60, 90, 120, 180].includes(Number(b.court_max_minutes)) ? Number(b.court_max_minutes) : 90];
 }
+const PLAN_COLS = 'name, price_cents, interval, pass_days, classes_per_month, signup_fee_cents, description, access, court_sports, court_bookings_per_week, court_advance_days, court_max_minutes';
 
 router.post('/plans', (req, res) => {
-  try { run('INSERT INTO plans (name, price_cents, interval, pass_days, classes_per_month, signup_fee_cents, description, gym_id) VALUES (?,?,?,?,?,?,?,?)', ...readPlan(req.body), req.gym.id); res.redirect(backWith('/desk/settings/plans', 'ok', 'Plan added.')); }
+  try { run(`INSERT INTO plans (${PLAN_COLS}, gym_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...readPlan(req.body), req.gym.id); res.redirect(backWith('/desk/settings/plans', 'ok', 'Plan added.')); }
   catch (e) { res.redirect(backWith('/desk/settings/plans', 'err', e.message)); }
 });
 router.post('/plans/:id', (req, res) => {
-  try { run('UPDATE plans SET name=?, price_cents=?, interval=?, pass_days=?, classes_per_month=?, signup_fee_cents=?, description=?, active=? WHERE id=? AND gym_id=?', ...readPlan(req.body), req.body.active ? 1 : 0, Number(req.params.id), req.gym.id); res.redirect(backWith('/desk/settings/plans', 'ok', 'Saved.')); }
+  try { run(`UPDATE plans SET ${PLAN_COLS.split(', ').map(c => `${c}=?`).join(', ')}, active=? WHERE id=? AND gym_id=?`, ...readPlan(req.body), req.body.active ? 1 : 0, Number(req.params.id), req.gym.id); res.redirect(backWith('/desk/settings/plans', 'ok', 'Saved.')); }
   catch (e) { res.redirect(backWith('/desk/settings/plans', 'err', e.message)); }
 });
 

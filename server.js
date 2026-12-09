@@ -66,6 +66,7 @@ app.use('/desk', G.requireStaff, require('./routes/desk'));
 app.use('/desk/members', G.requireStaff, require('./routes/members'));
 app.use('/desk/classes', G.requireStaff, require('./routes/classes'));
 app.use('/desk/schedule', G.requireStaff, require('./routes/schedule'));
+app.use('/desk/courts', G.requireStaff, require('./routes/courts'));
 app.use('/desk/settings', G.requireAdmin, require('./routes/settings'));
 app.use('/desk/reports', G.requireAdmin, require('./routes/reports'));
 app.use('/me', require('./routes/me'));

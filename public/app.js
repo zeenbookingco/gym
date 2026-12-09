@@ -57,4 +57,13 @@
 
   if ('serviceWorker' in navigator && body.dataset.role === 'member') navigator.serviceWorker.register('/sw.js').catch(() => {});
   void zg;
+  // Membership plan form: show the court tier only for court plans, classes only for gym plans.
+  document.querySelectorAll('select[data-access]').forEach(sel => {
+    const f = sel.closest('form');
+    const sync = () => {
+      f.querySelectorAll('[data-court-only]').forEach(el => { el.hidden = sel.value === 'gym'; });
+      f.querySelectorAll('[data-gym-only]').forEach(el => { el.hidden = sel.value === 'court'; });
+    };
+    sel.addEventListener('change', sync); sync();
+  });
 })();

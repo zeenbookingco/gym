@@ -46,6 +46,15 @@ Stripe webhook: one endpoint at `/webhooks/stripe`, listening to events **on con
 `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `invoice.paid`, `invoice.payment_failed`,
 `customer.subscription.updated`, `customer.subscription.deleted`, `account.updated`.
 
+## Courts (tennis and pickleball)
+
+- **Membership type** on every plan: Gym only, Courts only, or Gym and courts.
+- **Court tier** on court plans: tennis, pickleball or both; bookings a week (blank = unlimited); how many days ahead; longest booking.
+- **Courts** (Settings › Courts): "Tennis or 2 pickleball" courts are booked whole for tennis or in halves (A/B) for pickleball, so two groups play side by side. Tennis-only and pickleball-only courts too.
+- **Every player is named**: 2 for singles, 4 for doubles. Members are picked by name, everyone else is a guest. The booking counts against the person who books it (or, if the gym chooses, every member named). Other members named get an email.
+- **Three ways to book**: members in the app (Courts tab), staff in person, or staff taking a phone call (Courts › Book a court). Staff can skip the tier limits for one booking.
+- Cancelling within the gym's late-cancel window still counts toward the week.
+
 ## Check-in codes
 
 Every member gets a code like `ZGAB23CD45`. The member app and the printable wallet card (Members › Print card) show it

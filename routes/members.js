@@ -3,6 +3,7 @@
 const express = require('express');
 const { one, all, run, tx } = require('../lib/db');
 const G = require('../lib/gyms');
+const K = require('../lib/courts');
 const P = require('../lib/payments');
 const { newCode } = require('../lib/codes');
 const { qrSvg, code128Svg } = require('../lib/codes');
@@ -16,7 +17,7 @@ const router = express.Router();
 
 const memberOf = (req) => one('SELECT * FROM members WHERE id=? AND gym_id=?', Number(req.params.id), req.gym.id);
 const plansOf = (gym, includeInactive = false) => all(`SELECT * FROM plans WHERE gym_id=? ${includeInactive ? '' : 'AND active=1'} ORDER BY sort, price_cents`, gym.id);
-const planLabel = (p, cur) => `${p.name}: ${money(p.price_cents, cur)}${p.interval === 'month' ? '/month' : p.interval === 'year' ? '/year' : ` for ${p.pass_days || 1} day${p.pass_days === 1 ? '' : 's'}`}${p.signup_fee_cents ? ` + ${money(p.signup_fee_cents, cur)} sign-up` : ''}`;
+const planLabel = (p, cur) => `${p.name}${p.access && p.access !== 'gym' ? ` (${G.ACCESS_LABEL[p.access]})` : ''}: ${money(p.price_cents, cur)}${p.interval === 'month' ? '/month' : p.interval === 'year' ? '/year' : ` for ${p.pass_days || 1} day${p.pass_days === 1 ? '' : 's'}`}${p.signup_fee_cents ? ` + ${money(p.signup_fee_cents, cur)} sign-up` : ''}`;
 const fullName = (m) => `${m.first_name} ${m.last_name}`.trim();
 const statusTag = (ms) => (ms ? `<span class="status s-${esc(ms.status)}">${esc(G.STATUS_LABEL[ms.status])}</span>` : '<span class="status s-none">No membership</span>');
 
@@ -227,6 +228,7 @@ router.get('/:id', (req, res) => {
     msBlock = `<dl class="dl">
       <dt>Plan</dt><dd><b>${esc(ms.plan_name)}</b> · ${money(ms.price_cents, g.currency)}${ms.interval === 'month' ? '/month' : ms.interval === 'year' ? '/year' : ''}</dd>
       <dt>Status</dt><dd>${statusTag(ms)}${ms.status === 'frozen' && ms.frozen_until ? ` until ${esc(prettyDate(ms.frozen_until))}` : ''}${ms.status === 'canceled' ? ` · last day ${esc(prettyDate(ms.end_date))}` : ''}</dd>
+      <dt>Type</dt><dd>${esc(G.ACCESS_LABEL[ms.access] || 'Gym')}${G.hasCourts(ms) ? ` · ${ms.court_bookings_per_week ?? 'unlimited'} court booking${ms.court_bookings_per_week === 1 ? '' : 's'}/week, ${ms.court_advance_days} days ahead` : ''}</dd>
       <dt>Pays by</dt><dd>${esc(G.METHOD_LABEL[ms.method])}</dd>
       <dt>Since</dt><dd>${esc(prettyDate(ms.start_date, { month: 'short', day: 'numeric', year: 'numeric' }))}</dd>
       ${ms.paid_through ? `<dt>Paid through</dt><dd>${esc(prettyDate(ms.paid_through, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }))}</dd>` : ''}
@@ -292,6 +294,10 @@ router.get('/:id', (req, res) => {
       <section class="card"><h2>Booked classes</h2>
         ${bookings.length ? `<ul class="list">${bookings.map(b => `<li><span class="grow">${esc(prettyWhen(b.starts_at))} · ${esc(b.name)}</span>${b.status === 'waitlist' ? '<span class="tag warn">Waitlist</span>' : ''}</li>`).join('')}</ul>` : '<p class="muted">None booked.</p>'}
       </section>
+      ${G.hasCourts(ms) || K.upcomingFor(g, m.id, 1).length ? (() => { const cb = K.upcomingFor(g, m.id, 8); const ca = K.allowance(g, m); return `<section class="card"><div class="row spread"><h2>Courts</h2><a class="btn small" href="/desk/courts/book?member=${m.id}">Book a court</a></div>
+        ${ca.ok ? `<p class="small muted">${ca.limit === null ? 'Unlimited bookings' : `${ca.left} of ${ca.limit} bookings left this week`} · ${ca.sports.map(x => K.SPORTS[x]).join(' & ')} · ${ca.ms.court_advance_days} days ahead</p>` : ''}
+        ${cb.length ? `<ul class="list">${cb.map(b => `<li><a href="/desk/courts/b/${b.id}" class="grow">${esc(prettyWhen(b.starts_at))} · ${esc(b.spot)} · ${esc(K.SPORTS[b.sport])}</a>${b.member_id === m.id ? '' : '<span class="tag">Player</span>'}</li>`).join('')}</ul>` : '<p class="muted">No courts booked.</p>'}
+      </section>`; })() : ''}
       <section class="card"><h2>Visits <span class="muted small">${visitCount} total</span></h2>
         ${visits.length ? `<ul class="list">${visits.map(v => `<li><span class="grow">${esc(prettyWhen(v.local_at))}</span>${v.allowed ? '' : `<span class="tag warn">Turned away: ${esc(v.reason || '')}</span>`}</li>`).join('')}</ul>` : '<p class="muted">No visits yet.</p>'}
       </section>
