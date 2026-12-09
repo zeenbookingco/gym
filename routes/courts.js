@@ -24,9 +24,9 @@ router.get('/', (req, res) => {
 
   const col = (c) => `<div class="cs-col${c.kind === 'both' ? ' split' : ''}" data-court="${c.id}" data-kind="${c.kind}" style="height:${(close - open) * PX}px">
     ${hours.map(m => `<div class="cs-line" style="top:${(m - open) * PX}px"></div>`).join('')}
-    ${bookings.filter(b => b.court_id === c.id).map(b => `<a class="cs-b ${b.sport} h${b.half}" href="/desk/courts/b/${b.id}" style="top:${top(b.starts_at)}px;height:${(K.mins(b.ends_at.slice(11)) - K.mins(b.starts_at.slice(11))) * PX - 2}px">
+    ${bookings.filter(b => b.court_id === c.id).map(b => `<a class="cs-b ${b.sport} h${b.half}${b.status === 'held' ? ' held' : ''}${b.checked_in_at ? ' in' : ''}" href="/desk/courts/b/${b.id}" style="top:${top(b.starts_at)}px;height:${(K.mins(b.ends_at.slice(11)) - K.mins(b.starts_at.slice(11))) * PX - 2}px">
       <b>${esc(prettyTime(b.starts_at))} ${b.half ? (b.half === 1 ? 'A' : 'B') : esc(K.SPORTS[b.sport])}</b>
-      <span>${esc(b.players.map(p => p.name.split(' ')[0]).join(', '))}</span></a>`).join('')}
+      <span>${b.status === 'held' ? `Held for ${esc(b.players[0]?.name.split(' ')[0] || '')}` : esc(b.players.map(p => p.name.split(' ')[0]).join(', '))}</span></a>`).join('')}
   </div>`;
 
   render(req, res, 'Courts', `
@@ -42,8 +42,11 @@ router.get('/', (req, res) => {
   </div></div>
   <p class="muted small">Tap an empty spot to book it. On split courts the left half is pickleball court A and the right half is B; a tennis booking fills the whole court.</p>
   <section class="card"><h2>Bookings today (${bookings.length})</h2>
-    ${bookings.length ? `<ul class="list">${bookings.map(b => `<li><a href="/desk/courts/b/${b.id}" class="grow"><b>${esc(prettyTime(b.starts_at))}–${esc(prettyTime(b.ends_at))}</b> ${esc(b.spot)} · ${esc(K.SPORTS[b.sport])}<div class="small muted">${esc(b.players.map(p => p.name + (p.guest ? ' (guest)' : '')).join(', '))}</div></a><span class="tag">${esc(SOURCE[b.source])}</span></li>`).join('')}</ul>` : '<p class="muted">No bookings.</p>'}
-  </section>`, { scripts: ['courts.js'] });
+    ${bookings.length ? `<ul class="list">${bookings.map(b => `<li><a href="/desk/courts/b/${b.id}" class="grow"><b>${esc(prettyTime(b.starts_at))}–${esc(prettyTime(b.ends_at))}</b> ${esc(b.spot)} · ${esc(K.SPORTS[b.sport])}<div class="small muted">${esc(b.players.map(p => p.name + (p.guest ? ' (guest)' : '')).join(', '))}</div></a>${b.status === 'held' ? `<span class="tag warn">Held until ${esc(prettyTime(b.hold_expires))}</span>` : b.checked_in_at ? '<span class="tag ok">Checked in</span>' : `<form method="post" action="/desk/courts/b/${b.id}/checkin"><button class="btn small ghost">Check in</button></form>`}<span class="tag">${esc(SOURCE[b.source])}</span></li>`).join('')}</ul>` : '<p class="muted">No bookings.</p>'}
+  </section>
+  ${(() => { const w = all(`SELECT w.*, m.first_name, m.last_name FROM court_waitlist w JOIN members m ON m.id=w.member_id WHERE w.gym_id=? AND w.status IN ('waiting','offered') AND w.starts_at>=? AND w.starts_at<? ORDER BY w.starts_at, w.created_at`, g.id, `${day}T00:00`, `${addDays(day, 1)}T00:00`);
+    return w.length ? `<section class="card"><h2>Waitlist (${w.length})</h2><ul class="list">${w.map(x => `<li><span class="grow"><b>${esc(prettyTime(x.starts_at))}</b> ${esc(K.SPORTS[x.sport])}, ${x.duration / 60} hr · <a href="/desk/members/${x.member_id}">${esc(x.first_name)} ${esc(x.last_name)}</a></span>${x.status === 'offered' ? '<span class="tag warn">Court held, waiting to confirm</span>' : `<span class="tag">#${K.waitPosition(x)}</span>`}
+      <form method="post" action="/desk/courts/waitlist/${x.id}/remove" data-confirm="Take ${esc(x.first_name)} off the waitlist?"><button class="btn small ghost">Remove</button></form></li>`).join('')}</ul></section>` : ''; })()}`, { scripts: ['courts.js'] });
 });
 
 // ---------- booking form (in person or phone) ----------
@@ -130,14 +133,29 @@ router.get('/b/:id', (req, res) => {
     <h1>${esc(b.spot)} · ${esc(K.SPORTS[b.sport])} ${b.status === 'canceled' ? '<span class="tag warn">Cancelled</span>' : ''}</h1>
     <p class="when">${esc(prettyWhen(b.starts_at))} – ${esc(prettyTime(b.ends_at))}</p>
     <h2>Players</h2><ul class="list">${b.players.map((p, i) => `<li>${p.memberId ? `<a href="/desk/members/${p.memberId}" class="grow">${esc(p.name)}</a>` : `<span class="grow">${esc(p.name)}</span><span class="tag">Guest</span>`}${i === 0 ? '<span class="tag ok">Booked it</span>' : ''}</li>`).join('')}</ul>
-    <dl class="dl"><dt>Booked</dt><dd>${esc(SOURCE[b.source])}${by ? ` by ${esc(by.name)}` : ''}, ${esc(prettyStamp(b.created_at, req.gym.timezone))}</dd>${b.note ? `<dt>Note</dt><dd>${esc(b.note)}</dd>` : ''}${b.late_cancel ? '<dt>Cancel</dt><dd>Late cancel (counts toward their week)</dd>' : ''}</dl>
-    ${b.status === 'booked' ? `<form method="post" action="/desk/courts/b/${b.id}/cancel" data-confirm="Cancel this booking? The other members named get an email."><button class="btn ghost danger-text">Cancel booking</button></form>` : ''}
+    ${b.status === 'held' ? `<div class="flash">Held from the waitlist for ${esc(b.players[0]?.name || '')} until ${esc(prettyTime(b.hold_expires))}. They confirm by naming their players in the app.</div>` : ''}
+    <dl class="dl">${b.status === 'booked' ? `<dt>Check-in</dt><dd>${b.checked_in_at ? `Checked in ${esc(prettyTime(b.checked_in_at))}` : `Not yet${req.gym.court_release_minutes ? ` (released ${req.gym.court_release_minutes} min after the start if nobody checks in)` : ''}`}</dd>` : ''}${b.no_show ? '<dt>No-show</dt><dd>Nobody checked in; counted as a no-show</dd>' : ''}<dt>Booked</dt><dd>${esc(SOURCE[b.source])}${by ? ` by ${esc(by.name)}` : ''}, ${esc(prettyStamp(b.created_at, req.gym.timezone))}</dd>${b.note ? `<dt>Note</dt><dd>${esc(b.note)}</dd>` : ''}${b.late_cancel ? '<dt>Cancel</dt><dd>Late cancel (counts toward their week)</dd>' : ''}</dl>
+    ${b.status === 'booked' && !b.checked_in_at ? `<form method="post" action="/desk/courts/b/${b.id}/checkin"><button class="btn">Check them in</button></form>` : ''}
+    ${b.status === 'booked' || b.status === 'held' ? `<form method="post" action="/desk/courts/b/${b.id}/cancel" data-confirm="Cancel this booking? The other members named get an email."><button class="btn ghost danger-text">Cancel booking</button></form>` : ''}
   </section>`);
+});
+
+router.post('/b/:id/checkin', (req, res) => {
+  const b = K.bookingRow(req.gym, Number(req.params.id));
+  if (b) K.staffCheckIn(req.gym, b.id);
+  res.redirect(backWith(`/desk/courts?date=${b ? b.starts_at.slice(0, 10) : ''}`, 'ok', 'Checked in.'));
+});
+
+router.post('/waitlist/:id/remove', (req, res) => {
+  const w = one('SELECT * FROM court_waitlist WHERE id=? AND gym_id=?', Number(req.params.id), req.gym.id);
+  if (w) K.leaveWaitlist(req.gym, w.id);
+  res.redirect(backWith(`/desk/courts?date=${w ? w.starts_at.slice(0, 10) : ''}`, 'ok', 'Removed from the waitlist.'));
 });
 
 router.post('/b/:id/cancel', (req, res) => {
   const b = K.bookingRow(req.gym, Number(req.params.id));
-  if (b) K.cancel(req.gym, b.id, { staff: true });
+  if (b?.status === 'held') { const w = one('SELECT id FROM court_waitlist WHERE booking_id=?', b.id); if (w) K.leaveWaitlist(req.gym, w.id); }
+  else if (b) K.cancel(req.gym, b.id, { staff: true });
   res.redirect(backWith(`/desk/courts?date=${b ? b.starts_at.slice(0, 10) : ''}`, 'ok', 'Booking cancelled.'));
 });
 
@@ -165,6 +183,11 @@ router.get('/setup', G.requireAdmin, (req, res) => {
       <label>Courts close <input type="time" name="court_close" value="${esc(g.court_close)}"></label>
       <label>Bookings start every <select name="court_slot_minutes">${[15, 30, 60].map(m => `<option value="${m}"${g.court_slot_minutes === m ? ' selected' : ''}>${m} minutes</option>`).join('')}</select></label>
       <label>Late cancel within (hours) <input type="number" name="court_cancel_hours" min="0" max="72" value="${g.court_cancel_hours}"><span class="hint">A late cancel still counts toward their week</span></label>
+      <label>Hold a freed court for the next person waiting (minutes) <input type="number" name="court_hold_minutes" min="5" max="240" value="${g.court_hold_minutes}"></label>
+      <label>Release a court if nobody checks in within (minutes) <input type="number" name="court_release_minutes" min="0" max="60" value="${g.court_release_minutes}"><span class="hint">0 = never release. Players check in by scanning at the kiosk, or staff check them in.</span></label>
+      <label>No-shows before booking is paused <input type="number" name="court_strikes" min="0" max="20" value="${g.court_strikes}"><span class="hint">0 = never pause</span></label>
+      <label>…counted over (days) <input type="number" name="court_strike_days" min="1" max="365" value="${g.court_strike_days}"></label>
+      <label>Pause booking for (days) <input type="number" name="court_suspend_days" min="1" max="90" value="${g.court_suspend_days}"></label>
     </div>
     <label class="check"><input type="checkbox" name="court_guests" value="1"${checked(g.court_guests)}> Members can name guests (non-members) as players</label>
     <label class="check"><input type="checkbox" name="court_count_all" value="1"${checked(g.court_count_all)}> A booking counts toward the week of every member named, not just the person who booked</label>
@@ -189,6 +212,9 @@ router.post('/setup/rules', G.requireAdmin, (req, res) => {
   const b = req.body;
   const open = isHm(b.court_open) ? b.court_open : req.gym.court_open, close = isHm(b.court_close) ? b.court_close : req.gym.court_close;
   if (open >= close) return res.redirect(backWith('/desk/courts/setup', 'err', 'Closing time must be after opening time.'));
+  const clamp = (v, lo, hi, d) => { const x = Math.round(Number(v)); return Number.isFinite(x) ? Math.max(lo, Math.min(hi, x)) : d; };
+  run('UPDATE gyms SET court_hold_minutes=?, court_release_minutes=?, court_strikes=?, court_strike_days=?, court_suspend_days=? WHERE id=?',
+    clamp(b.court_hold_minutes, 5, 240, 30), clamp(b.court_release_minutes, 0, 60, 15), clamp(b.court_strikes, 0, 20, 3), clamp(b.court_strike_days, 1, 365, 30), clamp(b.court_suspend_days, 1, 90, 7), req.gym.id);
   run('UPDATE gyms SET court_open=?, court_close=?, court_slot_minutes=?, court_cancel_hours=?, court_guests=?, court_count_all=?, court_directory=? WHERE id=?',
     open, close, [15, 30, 60].includes(Number(b.court_slot_minutes)) ? Number(b.court_slot_minutes) : 30, Math.max(0, Math.min(72, Number(b.court_cancel_hours) || 0)),
     b.court_guests ? 1 : 0, b.court_count_all ? 1 : 0, b.court_directory ? 1 : 0, req.gym.id);

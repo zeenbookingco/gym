@@ -395,3 +395,9 @@ details summary { cursor: pointer; }
 .slots li > b { flex: 0 0 72px; }
 .spots { display: flex; flex-wrap: wrap; gap: 6px; }
 .when { font-size: 1.05rem; font-weight: 650; margin: 0 0 12px; }
+.cs-b.held { background: repeating-linear-gradient(45deg, #868e96, #868e96 6px, #a5abb1 6px, #a5abb1 12px); }
+.cs-b.in::after { content: '✓'; position: absolute; top: 2px; right: 5px; font-weight: 800; }
+.held-card { border: 2px solid var(--accent); }
+.held-card .row { gap: 8px; flex-wrap: wrap; }
+.slots li.full { opacity: .85; }
+.slots li.full .spots { align-items: center; gap: 10px; }

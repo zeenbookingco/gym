@@ -73,3 +73,68 @@ test('late cancel still counts; on-time cancel gives the booking back', () => {
   assert.equal(K.cancel(gym(), bk2.id).late, true);
   assert.equal(K.usedThisWeek(gym(), x, tomorrow), 1);
 });
+
+test('waitlist: a cancellation holds the court for the first person waiting, who confirms by naming players', () => {
+  run('UPDATE gyms SET court_cancel_hours=0 WHERE id=?', gymId);
+  const g = gym();
+  const day = addDays(tomorrow, 1);
+  // Fill every tennis spot at 11:00 (split court whole + tennis-only court).
+  const p1 = member('Pia', plus), p2 = member('Quin', plus), w1 = member('Wes', plus), w2 = member('Xan', plus);
+  const one1 = K.book(g, { courtId: split, half: 0, sport: 'tennis', start: at('11:00', day), duration: 60, format: 'singles', bookerId: p1, players: [{ memberId: p1 }, { guest: 'a' }] });
+  K.book(g, { courtId: tennisOnly, sport: 'tennis', start: at('11:00', day), duration: 60, format: 'singles', bookerId: p2, players: [{ memberId: p2 }, { guest: 'b' }] });
+  const mem = (id) => one('SELECT * FROM members WHERE id=?', id);
+  const wa = K.joinWaitlist(g, mem(w1), { sport: 'tennis', start: at('11:00', day), duration: 60 });
+  const wb = K.joinWaitlist(g, mem(w2), { sport: 'tennis', start: at('11:00', day), duration: 60 });
+  assert.equal(K.waitPosition(wb), 2);
+  assert.throws(() => K.joinWaitlist(g, mem(w1), { sport: 'tennis', start: at('11:00', day), duration: 60 }), /already on the waitlist/);
+  K.cancel(g, one1.id);
+  const offered = one('SELECT * FROM court_waitlist WHERE id=?', wa.id);
+  assert.equal(offered.status, 'offered');
+  assert.equal(one('SELECT status FROM court_waitlist WHERE id=?', wb.id).status, 'waiting');
+  const hold = K.bookingRow(g, offered.booking_id);
+  assert.equal(hold.status, 'held');
+  // Nobody else can take the held court.
+  assert.throws(() => K.book(g, { courtId: split, half: 0, sport: 'tennis', start: at('11:00', day), duration: 60, format: 'singles', bookerId: w2, players: [{ memberId: w2 }, { guest: 'c' }] }), /taken/);
+  const bk = K.book(g, { courtId: split, half: 0, sport: 'tennis', start: at('11:00', day), duration: 60, format: 'singles', bookerId: w1, players: [{ memberId: w1 }, { guest: 'd' }], holdId: hold.id });
+  assert.equal(bk.status, 'booked');
+  assert.equal(one('SELECT status FROM court_waitlist WHERE id=?', wa.id).status, 'booked');
+});
+
+test('a hold nobody confirms lapses and passes to the next person', () => {
+  const g = gym();
+  const day = addDays(tomorrow, 1);
+  const off = one(`SELECT * FROM court_waitlist WHERE status='waiting' ORDER BY id LIMIT 1`);
+  const blocker = one(`SELECT id FROM court_bookings WHERE status='booked' AND court_id=? AND starts_at=?`, tennisOnly, at('11:00', day));
+  K.cancel(g, blocker.id);
+  const w = one('SELECT * FROM court_waitlist WHERE id=?', off.id);
+  assert.equal(w.status, 'offered');
+  run(`UPDATE court_bookings SET hold_expires='2000-01-01T00:00' WHERE id=?`, w.booking_id);
+  K.sweep(g);
+  assert.equal(one('SELECT status FROM court_waitlist WHERE id=?', w.id).status, 'expired');
+  assert.equal(one('SELECT status FROM court_bookings WHERE id=?', w.booking_id).status, 'expired');
+});
+
+test('scanning in checks you in; nobody checking in releases the court and counts a strike; strikes pause booking', () => {
+  const { nowLocal, addMinutes } = require('../lib/time');
+  const { checkIn } = require('../lib/checkin');
+  const g = gym();
+  const now = nowLocal(g.timezone);
+  const s1 = member('Sky', plus);
+  const raw = (start, mid) => { const id = run(`INSERT INTO court_bookings (gym_id, court_id, sport, half, starts_at, ends_at, member_id) VALUES (?,?,?,?,?,?,?)`, gymId, tennisOnly, 'tennis', 0, start, addMinutes(start, 60), mid).lastInsertRowid; run('INSERT INTO court_players (booking_id, member_id) VALUES (?,?)', id, mid); return id; };
+  const showed = raw(addMinutes(now, 10), s1);
+  const r = checkIn(g, one('SELECT * FROM members WHERE id=?', s1));
+  assert.ok(r.extras.some(x => /checked in: Court 2/.test(x)));
+  assert.ok(one('SELECT checked_in_at FROM court_bookings WHERE id=?', showed).checked_in_at);
+
+  const t1 = member('Tia', plus);
+  const late = raw(addMinutes(now, -20), t1);
+  K.sweep(gym());
+  const lb = one('SELECT * FROM court_bookings WHERE id=?', late);
+  assert.equal(lb.status, 'canceled'); assert.equal(lb.no_show, 1);
+  // Two more no-shows → paused (gym default 3 in 30 days).
+  run(`UPDATE court_bookings SET no_show=1 WHERE id IN (?, ?)`, raw(addMinutes(now, -2000), t1), raw(addMinutes(now, -3000), t1));
+  const a = K.allowance(gym(), one('SELECT * FROM members WHERE id=?', t1));
+  assert.equal(a.ok, false); assert.match(a.reason, /paused/);
+  run('UPDATE members SET court_strikes_cleared_at=? WHERE id=?', now, t1);
+  assert.equal(K.allowance(gym(), one('SELECT * FROM members WHERE id=?', t1)).ok, true);
+});

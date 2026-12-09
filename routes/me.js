@@ -62,6 +62,7 @@ router.get('/', (req, res) => {
   ${ms?.access === 'court' ? '' : `<section class="card"><div class="row spread"><h2>Your classes</h2><a href="/me/classes" class="small">Book a class ›</a></div>
     ${next.length ? `<ul class="list">${next.map(s => `<li><span class="dot" style="background:${esc(s.color)}"></span><span class="grow"><b>${esc(s.name)}</b><div class="small muted">${esc(prettyWhen(s.starts_at))}</div></span>${s.status === 'waitlist' ? `<span class="tag warn">Waitlist #${C.waitlistPosition(s.id, m.id)}</span>` : '<span class="tag ok">Booked</span>'}</li>`).join('')}</ul>` : '<p class="muted">Nothing booked. <a href="/me/classes">See what’s on</a>.</p>'}
   </section>`}
+  ${G.hasCourts(ms) && K.waitingFor(g, m.id).some(w => w.status === 'offered') ? '<div class="flash ok">A court opened up and it’s being held for you. <a href="/me/courts">Confirm it</a>.</div>' : ''}
   ${G.hasCourts(ms) ? (() => { const cb = K.upcomingFor(g, m.id, 3); return `<section class="card"><div class="row spread"><h2>Your courts</h2><a href="/me/courts" class="small">Book a court ›</a></div>
     ${cb.length ? `<ul class="list">${cb.map(b => `<li><span class="dot ${b.sport}"></span><span class="grow"><b>${esc(K.SPORTS[b.sport])} · ${esc(b.spot)}</b><div class="small muted">${esc(prettyWhen(b.starts_at))}</div></span></li>`).join('')}</ul>` : '<p class="muted">No courts booked.</p>'}</section>`; })() : ''}`, { scripts: ['me.js'] });
 });
@@ -75,8 +76,17 @@ router.get('/courts', (req, res) => {
   const upcoming = mine.length ? `<section class="card"><h2>Booked</h2><ul class="list">${mine.map(b => `<li><span class="dot ${b.sport}"></span><span class="grow"><b>${esc(K.SPORTS[b.sport])} · ${esc(b.spot)}</b>
     <div class="small muted">${esc(prettyWhen(b.starts_at))}–${esc(prettyTime(b.ends_at))}</div><div class="small">${esc(b.players.map(p => p.name.split(' ')[0]).join(', '))}</div></span>
     ${b.member_id === m.id ? `<form method="post" action="/me/courts/${b.id}/cancel" data-confirm="Cancel this court booking?${addMinutes(b.starts_at, -60 * g.court_cancel_hours) < nowLocal(g.timezone) ? ` It’s within ${g.court_cancel_hours} hours, so it still counts as one of your bookings this week.` : ''}"><button class="btn ghost small">Cancel</button></form>` : '<span class="tag">Invited</span>'}</li>`).join('')}</ul></section>` : '';
+  const waits = K.waitingFor(g, m.id);
+  const held = waits.filter(w => w.status === 'offered' && w.booking_id).map(w => ({ w, b: K.bookingRow(g, w.booking_id) })).filter(x => x.b && x.b.status === 'held');
+  const heldBlock = held.map(({ w, b }) => `<section class="card held-card"><h2>A court opened up!</h2>
+    <p><b>${esc(K.SPORTS[b.sport])} · ${esc(b.spot)}</b><br>${esc(prettyWhen(b.starts_at))}–${esc(prettyTime(b.ends_at))}</p>
+    <p class="small">Held for you until <b>${esc(prettyTime(b.hold_expires))}</b>. Name your players to confirm it.</p>
+    <div class="row"><a class="btn" href="/me/courts/new?${new URLSearchParams({ hold: b.id })}">Name players &amp; confirm</a>
+    <form method="post" action="/me/courts/waitlist/${w.id}/leave"><button class="btn ghost">No thanks</button></form></div></section>`).join('');
+  const waitBlock = waits.filter(w => w.status === 'waiting').length ? `<section class="card"><h2>Waitlists</h2><ul class="list">${waits.filter(w => w.status === 'waiting').map(w => `<li><span class="dot ${w.sport}"></span><span class="grow"><b>${esc(K.SPORTS[w.sport])}</b>, ${w.duration / 60} hr<div class="small muted">${esc(prettyWhen(w.starts_at))} · #${K.waitPosition(w)} in line</div></span>
+    <form method="post" action="/me/courts/waitlist/${w.id}/leave"><button class="btn ghost small">Leave</button></form></li>`).join('')}</ul><p class="hint">If a court frees up we hold it for you for ${g.court_hold_minutes} minutes and email you.</p></section>` : '';
   if (!K.hasCourts(g)) return render(req, res, 'Courts', `<h1>Courts</h1><p class="muted">Court booking isn’t open yet.</p>`);
-  if (!a.ok) return render(req, res, 'Courts', `<h1>Courts</h1><div class="flash err">${esc(a.reason)}</div>${upcoming}`);
+  if (!a.ok) return render(req, res, 'Courts', `<h1>Courts</h1><div class="flash err">${esc(a.reason)}</div>${heldBlock}${upcoming}${waitBlock}`);
 
   const t = today(g.timezone);
   const day = /^\d{4}-\d{2}-\d{2}$/.test(req.query.day || '') && req.query.day >= t && req.query.day <= a.lastDay ? req.query.day : t;
@@ -85,24 +95,48 @@ router.get('/courts', (req, res) => {
   const duration = durations.includes(Number(req.query.len)) ? Number(req.query.len) : durations[0];
   const days = []; for (let d = t; d <= a.lastDay; d = addDays(d, 1)) days.push(d);
   const q = (o) => `?${new URLSearchParams({ day, sport, len: duration, ...o })}`;
-  let times = a.left === 0 ? [] : K.openTimes(g, day, sport, duration);
+  let times = a.left === 0 ? [] : K.openTimes(g, day, sport, duration, true);
   // Late in the evening, open on tomorrow rather than an empty today.
-  if (!req.query.day && !times.length && a.left !== 0 && addDays(t, 1) <= a.lastDay && K.mins(nowLocal(g.timezone).slice(11)) + duration > K.mins(g.court_close)) return res.redirect(`/me/courts${q({ day: addDays(t, 1) })}`);
+  if (!req.query.day && !times.some(x => x.spots.length) && a.left !== 0 && addDays(t, 1) <= a.lastDay && K.mins(nowLocal(g.timezone).slice(11)) + duration > K.mins(g.court_close)) return res.redirect(`/me/courts${q({ day: addDays(t, 1), ...(req.query.ok ? { ok: req.query.ok } : {}), ...(req.query.err ? { err: req.query.err } : {}) })}`);
   render(req, res, 'Courts', `
+  ${heldBlock}
   <h1>Book a court</h1>
   <p class="muted small">${esc(a.ms.plan_name)}: ${a.limit === null ? 'unlimited bookings' : `<b>${a.left} of ${a.limit}</b> booking${a.limit === 1 ? '' : 's'} left this week`} · up to ${a.ms.court_advance_days} day${a.ms.court_advance_days === 1 ? '' : 's'} ahead</p>
   ${a.left === 0 ? '<div class="flash err">You’ve used this week’s court bookings. Ask the front desk about a bigger court membership.</div>' : ''}
   <div class="day-strip">${days.map(d => `<a href="${q({ day: d })}" class="${d === day ? 'on' : ''}"><span>${esc(prettyDate(d, { weekday: 'short' }))}</span><b>${d.slice(8)}</b></a>`).join('')}</div>
   ${a.sports.length > 1 ? `<div class="seg">${a.sports.map(sp => `<a href="${q({ sport: sp })}" class="${sp === sport ? 'on' : ''}">${K.SPORTS[sp]}</a>`).join('')}</div>` : ''}
   <div class="seg">${durations.map(d => `<a href="${q({ len: d })}" class="${d === duration ? 'on' : ''}">${d / 60} hr${d === 60 ? '' : 's'}</a>`).join('')}</div>
-  ${times.length ? `<ul class="slots">${times.map(x => `<li><b>${esc(prettyTime(x.time))}</b><div class="spots">${x.spots.map(sp =>
-    `<a class="btn ghost small" href="/me/courts/new?${new URLSearchParams({ start: x.time, court: sp.court, half: sp.half, sport, len: duration })}">${esc(sp.label)}</a>`).join('')}</div></li>`).join('')}</ul>`
+  ${times.length ? `<ul class="slots">${times.map(x => `<li class="${x.spots.length ? '' : 'full'}"><b>${esc(prettyTime(x.time))}</b><div class="spots">${x.spots.length ? x.spots.map(sp =>
+    `<a class="btn ghost small" href="/me/courts/new?${new URLSearchParams({ start: x.time, court: sp.court, half: sp.half, sport, len: duration })}">${esc(sp.label)}</a>`).join('')
+    : waits.some(w => w.starts_at === x.time && w.sport === sport) ? '<span class="tag">On the waitlist</span>'
+    : `<span class="muted small">Full</span><form method="post" action="/me/courts/waitlist">${[['sport', sport], ['start', x.time], ['len', duration]].map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(v)}">`).join('')}<button class="btn ghost small">Join waitlist</button></form>`}</div></li>`).join('')}</ul>`
     : a.left === 0 ? '' : `<p class="muted card">No ${esc(K.SPORTS[sport].toLowerCase())} courts free for ${duration / 60} hour${duration === 60 ? '' : 's'} on this day. Try a shorter time or another day.</p>`}
-  ${upcoming}`);
+  ${upcoming}${waitBlock}`);
+});
+
+router.post('/courts/waitlist', (req, res) => {
+  const b = req.body;
+  const back = `/me/courts?${new URLSearchParams({ day: String(b.start || '').slice(0, 10), sport: b.sport || '', len: b.len || '' })}`;
+  try {
+    const w = K.joinWaitlist(req.gym, req.member, { sport: b.sport, start: b.start, duration: b.len });
+    const now = one('SELECT status FROM court_waitlist WHERE id=?', w.id).status;
+    res.redirect(backWith(back, 'ok', now === 'offered' ? 'Good news: a court is free. It’s held for you, so name your players to confirm.' : `You’re #${K.waitPosition(w)} on the waitlist. We’ll email you if a court opens up.`));
+  } catch (e) { res.redirect(backWith(back, 'err', e.message)); }
+});
+
+router.post('/courts/waitlist/:id/leave', (req, res) => {
+  K.leaveWaitlist(req.gym, Number(req.params.id), req.member.id);
+  res.redirect(backWith('/me/courts', 'ok', 'Done. You’re off that waitlist.'));
 });
 
 router.get('/courts/new', (req, res) => {
-  const g = req.gym, m = req.member, q = req.query;
+  const g = req.gym, m = req.member;
+  let q = req.query;
+  if (q.hold) {
+    const h = K.bookingRow(g, Number(q.hold));
+    if (!h || h.status !== 'held' || h.member_id !== m.id) return res.redirect(backWith('/me/courts', 'err', 'That hold has run out.'));
+    q = { start: h.starts_at, court: String(h.court_id), half: String(h.half), sport: h.sport, len: String((K.mins(h.ends_at.slice(11)) - K.mins(h.starts_at.slice(11)))), hold: String(h.id), until: h.hold_expires };
+  }
   const court = one('SELECT * FROM courts WHERE id=? AND gym_id=? AND active=1', Number(q.court), g.id);
   if (!court || !K.SPORTS[q.sport]) return res.redirect('/me/courts');
   const len = Number(q.len) || 60;
@@ -112,7 +146,8 @@ router.get('/courts/new', (req, res) => {
     <p class="when">${esc(prettyWhen(q.start))} – ${esc(prettyTime(addMinutes(q.start, len)))}</p>
     ${pickle && court.kind === 'both' ? '<p class="small muted">Half of a tennis court, so another group can play pickleball beside you.</p>' : ''}
   <form method="post" action="/me/courts" class="stack court-form">
-    ${['start', 'court', 'half', 'sport', 'len'].map(k => `<input type="hidden" name="${k}" value="${esc(q[k] ?? '')}">`).join('')}
+    ${q.hold ? `<div class="flash">Held for you until ${esc(prettyTime(q.until))}.</div>` : ''}
+    ${['start', 'court', 'half', 'sport', 'len', 'hold'].map(k => `<input type="hidden" name="${k}" value="${esc(q[k] ?? '')}">`).join('')}
     <div class="seg-radio"><label><input type="radio" name="format" value="singles"> Singles (2 players)</label><label><input type="radio" name="format" value="doubles" checked> Doubles (4 players)</label></div>
     <div class="players" data-players data-self="1" data-search="${g.court_directory ? '/me/courts/people' : ''}"></div>
     <p class="hint">Everyone playing has to be named. ${g.court_directory ? 'Start typing to find another member' : 'Type each player’s name, or their member code'}${g.court_guests ? '; anyone who isn’t a member is added as a guest.' : '. All players must be members.'}</p>
@@ -131,9 +166,9 @@ router.post('/courts', (req, res) => {
     players.push(id ? { memberId: id } : byCode ? { memberId: byCode.id } : { guest: name });
   }
   try {
-    const bk = K.book(req.gym, { courtId: b.court, half: b.half, sport: b.sport, start: b.start, duration: b.len, format, bookerId: m.id, players, source: 'app', userId: req.user.id });
+    const bk = K.book(req.gym, { courtId: b.court, half: b.half, sport: b.sport, start: b.start, duration: b.len, format, bookerId: m.id, players, source: 'app', userId: req.user.id, holdId: Number(b.hold) || 0 });
     res.redirect(backWith('/me/courts', 'ok', `Booked! ${bk.spot}, ${prettyWhen(bk.starts_at)}`));
-  } catch (e) { res.redirect(backWith(`/me/courts/new?${new URLSearchParams({ start: b.start || '', court: b.court || '', half: b.half || '', sport: b.sport || '', len: b.len || '' })}`, 'err', e.message)); }
+  } catch (e) { if (b.hold) return res.redirect(backWith(`/me/courts/new?hold=${encodeURIComponent(b.hold)}`, 'err', e.message)); res.redirect(backWith(`/me/courts/new?${new URLSearchParams({ start: b.start || '', court: b.court || '', half: b.half || '', sport: b.sport || '', len: b.len || '' })}`, 'err', e.message)); }
 });
 
 // Finding other players by name: only members whose membership includes courts, first name + last initial.

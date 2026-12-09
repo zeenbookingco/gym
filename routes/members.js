@@ -11,7 +11,7 @@ const { saveDataUrl, removeFile } = require('../lib/uploads');
 const { inviteMember } = require('../lib/accounts');
 const mailer = require('../lib/mailer');
 const { render, esc, money, avatar, backWith, options, icon, ICONS, richText, jsonForScript } = require('../lib/views');
-const { today, prettyStamp, prettyWhen, prettyDate, isYmd, addDays } = require('../lib/time');
+const { today, prettyStamp, prettyWhen, prettyDate, isYmd, addDays, nowLocal } = require('../lib/time');
 
 const router = express.Router();
 
@@ -295,6 +295,8 @@ router.get('/:id', (req, res) => {
         ${bookings.length ? `<ul class="list">${bookings.map(b => `<li><span class="grow">${esc(prettyWhen(b.starts_at))} · ${esc(b.name)}</span>${b.status === 'waitlist' ? '<span class="tag warn">Waitlist</span>' : ''}</li>`).join('')}</ul>` : '<p class="muted">None booked.</p>'}
       </section>
       ${G.hasCourts(ms) || K.upcomingFor(g, m.id, 1).length ? (() => { const cb = K.upcomingFor(g, m.id, 8); const ca = K.allowance(g, m); return `<section class="card"><div class="row spread"><h2>Courts</h2><a class="btn small" href="/desk/courts/book?member=${m.id}">Book a court</a></div>
+        ${ca.strikes?.count || ca.strikes?.suspendedUntil || (!ca.ok && /paused/.test(ca.reason || '')) ? (() => { const st = K.strikes(g, m); return `<p class="small ${st.suspendedUntil ? 'neg' : ''}">${st.count} no-show${st.count === 1 ? '' : 's'} in the last ${g.court_strike_days} days${st.suspendedUntil ? ` · booking paused until ${esc(st.suspendedUntil)}` : ''}</p>
+          <form method="post" action="/desk/members/${m.id}/court-strikes" data-confirm="Clear ${esc(m.first_name)}’s no-shows${st.suspendedUntil ? ' and let them book again' : ''}?"><button class="btn small ghost">Clear no-shows</button></form>`; })() : ''}
         ${ca.ok ? `<p class="small muted">${ca.limit === null ? 'Unlimited bookings' : `${ca.left} of ${ca.limit} bookings left this week`} · ${ca.sports.map(x => K.SPORTS[x]).join(' & ')} · ${ca.ms.court_advance_days} days ahead</p>` : ''}
         ${cb.length ? `<ul class="list">${cb.map(b => `<li><a href="/desk/courts/b/${b.id}" class="grow">${esc(prettyWhen(b.starts_at))} · ${esc(b.spot)} · ${esc(K.SPORTS[b.sport])}</a>${b.member_id === m.id ? '' : '<span class="tag">Player</span>'}</li>`).join('')}</ul>` : '<p class="muted">No courts booked.</p>'}
       </section>`; })() : ''}
@@ -414,6 +416,12 @@ router.post('/:id/membership/:ms/:action', async (req, res) => {
     }
     res.redirect(backWith(back, 'ok', msg));
   } catch (e) { res.redirect(backWith(back, 'err', e.message)); }
+});
+
+router.post('/:id/court-strikes', (req, res) => {
+  const m = one('SELECT id FROM members WHERE id=? AND gym_id=?', Number(req.params.id), req.gym.id);
+  if (m) run('UPDATE members SET court_strikes_cleared_at=? WHERE id=?', nowLocal(req.gym.timezone), m.id);
+  res.redirect(backWith(`/desk/members/${req.params.id}`, 'ok', 'No-shows cleared.'));
 });
 
 module.exports = router;

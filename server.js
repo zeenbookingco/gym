@@ -87,11 +87,20 @@ function housekeeping() {
   }
 }
 
+// Every 5 minutes: court holds that lapsed, courts nobody checked in for, waitlist offers.
+function courtSweep() {
+  for (const gym of all('SELECT g.* FROM gyms g WHERE g.active=1 AND EXISTS (SELECT 1 FROM courts c WHERE c.gym_id=g.id)')) {
+    try { require('./lib/courts').sweep(gym); } catch (e) { console.error('[courts]', gym.id, e); }
+  }
+}
+
 if (require.main === module) {
   const PORT = Number(process.env.PORT) || 3600;
   app.listen(PORT, () => console.log(`${APP_NAME} listening on http://localhost:${PORT}`));
   housekeeping();
   setInterval(housekeeping, 3600_000).unref();
+  courtSweep();
+  setInterval(courtSweep, 300_000).unref();
   require('./lib/cloud-backup').startSchedule();
 }
 

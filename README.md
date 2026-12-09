@@ -54,6 +54,8 @@ Stripe webhook: one endpoint at `/webhooks/stripe`, listening to events **on con
 - **Every player is named**: 2 for singles, 4 for doubles. Members are picked by name, everyone else is a guest. The booking counts against the person who books it (or, if the gym chooses, every member named). Other members named get an email.
 - **Three ways to book**: members in the app (Courts tab), staff in person, or staff taking a phone call (Courts › Book a court). Staff can skip the tier limits for one booking.
 - Cancelling within the gym's late-cancel window still counts toward the week.
+- **Waitlist**: when a time is full, members join its waitlist (up to 3 at once). When a court frees up, the first person waiting gets it held for them (30 minutes by default) and an email; they confirm by naming players, or it passes to the next person.
+- **Check-in and no-shows**: scanning in at the kiosk checks members in to a court starting within 30 minutes (staff can check them in too). If nobody checks in within 15 minutes of the start the court is released and the booker gets a no-show; 3 no-shows in 30 days pauses their court booking for 7 days. Staff can clear no-shows on the member's page. All of these numbers are in Settings › Courts.
 
 ## Check-in codes
 
