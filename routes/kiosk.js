@@ -99,20 +99,26 @@ function kioskPage(req, res, k) {
   req.gym = gym;
   render(req, res, 'Check in', `
   <div class="kiosk" id="kiosk" data-tz="${esc(gym.timezone)}">
+    <section class="k-sleep" id="k-sleep">
+      <div class="k-sleep-clock"><div class="k-digits"><span id="k-time">--:--</span><small id="k-ampm"></small></div><div class="k-date" id="k-date"></div></div>
+      <div class="k-sleep-btn"><button type="button" id="k-wake">Press me to scan in</button></div>
+      <a href="/kiosk/exit" class="k-staff k-staff-corner">Staff</a>
+    </section>
     <header class="k-top">
       <div class="k-brand">${gym.logo_file ? `<img src="/uploads/${gym.id}/${esc(gym.logo_file)}" alt="">` : ''}<span>${esc(gym.name)}</span></div>
       <div class="k-clock" id="k-clock"></div>
     </header>
     <section class="k-idle" id="k-idle">
       <h1>Welcome!</h1>
-      <p class="k-lead">Scan your code to check in</p>
+      <p class="k-lead">Hold your code up to the camera</p>
       <div class="k-cam-wrap" id="k-cam-wrap" hidden><video id="k-video" playsinline muted></video><div class="k-frame"></div></div>
+      <p class="k-cam-msg" id="k-cam-msg" hidden></p>
       <div class="row center-row">
-        <button class="btn big" id="k-cam-btn" type="button">Use the camera</button>
         <button class="btn big ghost" id="k-type-btn" type="button">Type my code</button>
+        <button class="btn big ghost" id="k-back" type="button">Back</button>
       </div>
       <form id="k-type" class="k-type" hidden autocomplete="off"><input id="k-type-input" placeholder="Code on your card, e.g. ZGAB23CD45" autocapitalize="characters"><button class="btn big">Check in</button></form>
-      <p class="k-hint">Open the gym app on your phone and hold the code up to the camera, or scan your card.</p>
+      <p class="k-hint">Open the gym app on your phone, or use your card.</p>
       <ul class="k-ann" id="k-ann"></ul>
     </section>
     <section class="k-result" id="k-result" hidden aria-live="assertive">
